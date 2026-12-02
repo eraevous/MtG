@@ -549,7 +549,8 @@ def download_bulk(dest_dir):
     if name in ('', '.', '..') or '\\' in name:
         raise ValueError(f'Scryfall bulk metadata names no usable file: {uri!r}')
     dest = Path(dest_dir) / name
-    # The file name is the cache key, so only a complete download may carry it: write to a .part file and rename.
+    # The file name is the cache key, so a download that fails with an error must not publish it:
+    # write to a .part file and rename once the body is read and the file closed (no length or hash check).
     if not dest.exists():
         Path(dest_dir).mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + '.part')

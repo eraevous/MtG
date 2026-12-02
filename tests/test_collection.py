@@ -294,12 +294,30 @@ class BulkDownloadTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(d).iterdir()), [dest.name])
 
     def test_unusable_file_name_in_bulk_metadata_is_refused(self):
+        bad = ('https://data.scryfall.io/x/..', 'https://data.scryfall.io/x/%2e%2e', 'https://data.scryfall.io/x/.',
+               'https://data.scryfall.io/', 'https://data.scryfall.io/x/a%5Cb.json.gz', 'https://data.scryfall.io/x/?f=a.gz')
         with tempfile.TemporaryDirectory() as d, mock.patch.object(mc.urllib.request, 'urlopen'):
-            for uri in ('https://data.scryfall.io/x/..', 'https://data.scryfall.io/'):
+            dest = Path(d) / 'bulk'
+            for uri in bad:
+                with self.subTest(uri=uri):
+                    self.URI = uri
+                    mc.urllib.request.urlopen.side_effect = self.fake_urlopen(b'data')
+                    with self.assertRaises(ValueError):
+                        mc.download_bulk(dest)
+                    self.assertFalse(dest.exists(), 'a refused name still touched the file system')
+
+    def test_file_name_comes_from_the_url_path(self):
+        cases = {'https://data.scryfall.io/o/oracle-cards.json.gz?x=1#frag': 'oracle-cards.json.gz',
+                 'https://data.scryfall.io/o/oracle%20cards.json.gz': 'oracle cards.json.gz',
+                 'https://data.scryfall.io/o/..%2Foracle.json.gz': 'oracle.json.gz'}
+        for uri, name in cases.items():
+            with self.subTest(uri=uri), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(mc.urllib.request, 'urlopen'):
                 self.URI = uri
-                mc.urllib.request.urlopen.side_effect = self.fake_urlopen(b'')
-                with self.assertRaises(ValueError):
-                    mc.download_bulk(d)
+                mc.urllib.request.urlopen.side_effect = self.fake_urlopen(b'data')
+                dest = mc.download_bulk(d)
+                self.assertEqual(dest, Path(d) / name)
+                self.assertEqual(sorted(p.name for p in Path(d).iterdir()), [name])
 
 
 if __name__ == '__main__':
