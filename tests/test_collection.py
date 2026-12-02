@@ -293,6 +293,37 @@ class BulkDownloadTests(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), payload)
             self.assertEqual(sorted(p.name for p in Path(d).iterdir()), [dest.name])
 
+    def test_overlapping_download_cannot_corrupt_the_published_file(self):
+        # Codex, MtG#70: two runs sharing one .part name let a failing run write into the other's published file.
+        payload = gzip.compress(SCRYFALL.read_bytes())
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(mc.urllib.request, 'urlopen'):
+            good = self.fake_urlopen(payload)
+            bad = self.fake_urlopen(b'X' * len(payload), fail_after=len(payload) // 2)   # what the failing run got
+            state = {'calls': 0}
+
+            def urlopen(req, timeout=None):
+                state['calls'] += 1
+                if state['calls'] == 2:          # the failing run's body request: the other run completes meanwhile
+                    resp = bad(req, timeout)
+                    real_read = resp.read
+
+                    def read(n=-1):
+                        data = real_read(n)
+                        if not state.get('other_done'):
+                            state['other_done'] = True
+                            mc.urllib.request.urlopen.side_effect = good
+                            mc.download_bulk(d)
+                        return data
+                    resp.read = read
+                    return resp
+                return bad(req, timeout)
+            mc.urllib.request.urlopen.side_effect = urlopen
+            with self.assertRaises(OSError):
+                mc.download_bulk(d)
+            files = sorted(Path(d).iterdir())
+            self.assertEqual([p.name for p in files], ['oracle-cards-20261202.json.gz'])
+            self.assertEqual(files[0].read_bytes(), payload)
+
     def test_unusable_file_name_in_bulk_metadata_is_refused(self):
         bad = ('https://data.scryfall.io/x/..', 'https://data.scryfall.io/x/%2e%2e', 'https://data.scryfall.io/x/.',
                'https://data.scryfall.io/', 'https://data.scryfall.io/x/a%5Cb.json.gz', 'https://data.scryfall.io/x/?f=a.gz')

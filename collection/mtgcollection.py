@@ -31,6 +31,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.parse
@@ -550,18 +551,19 @@ def download_bulk(dest_dir):
         raise ValueError(f'Scryfall bulk metadata names no usable file: {uri!r}')
     dest = Path(dest_dir) / name
     # The file name is the cache key, so a download that fails with an error must not publish it:
-    # write to a .part file and rename once the body is read and the file closed (no length or hash check).
+    # write to this attempt's own .part file (two runs may share the directory) and rename it once the
+    # body is read and the file closed. No length or hash check.
     if not dest.exists():
         Path(dest_dir).mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(dest.name + '.part')
+        fd, part = tempfile.mkstemp(dir=dest_dir, prefix=f'{name}.', suffix='.part')
         req = urllib.request.Request(uri, headers={'User-Agent': USER_AGENT})
         try:
-            with urllib.request.urlopen(req, timeout=600) as resp, open(part, 'wb') as f:
+            with os.fdopen(fd, 'wb') as f, urllib.request.urlopen(req, timeout=600) as resp:
                 while chunk := resp.read(1 << 20):
                     f.write(chunk)
             os.replace(part, dest)
         finally:
-            part.unlink(missing_ok=True)
+            Path(part).unlink(missing_ok=True)
     return dest
 
 
