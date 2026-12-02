@@ -200,5 +200,37 @@ class TestRealRepo(unittest.TestCase):
         self.assertEqual(report.errors, [], D.render(report))
 
 
+class ImportHelpers(unittest.TestCase):
+    """local_imports and imports_module read every import form the same way (pins the shared walk)."""
+
+    SRC = ("import os.path, sibling\n"
+           "from . import a, b\n"
+           "from .pkg.sub import x\n"
+           "from json import loads\n"
+           "from sibling2.deep import y\n"
+           "def f():\n"
+           "    import re\n")
+
+    def test_local_imports_every_form(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for n in ("sibling", "sibling2", "a", "b"):
+            (d / f"{n}.py").write_text("", encoding="utf-8")
+        (d / "pkg").mkdir()
+        (d / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (d / "m.py").write_text(self.SRC, encoding="utf-8")
+        self.assertEqual(D.local_imports(d / "m.py"), {"sibling", "sibling2", "a", "b", "pkg"})
+
+    def test_imports_module_absolute_only(self):
+        for module, want in (("re", True), ("os", True), ("json", True), ("sibling2", True),
+                             ("a", False), ("pkg", False), ("sys", False)):
+            with self.subTest(module=module):
+                self.assertIs(D.imports_module(self.SRC, module), want)
+
+    def test_imports_module_falls_back_on_syntax_error(self):
+        self.assertTrue(D.imports_module("import re\ndef (:\n", "re"))
+        self.assertFalse(D.imports_module("x = 're'\ndef (:\n", "re"))
+
+
 if __name__ == "__main__":
     unittest.main()
