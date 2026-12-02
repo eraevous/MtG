@@ -29,6 +29,7 @@
 - Enrichment renames cards to their exact Oracle name and keeps the imported spelling as `Recorded / Printed Alias`. Back-face names never match (Rampant Growth is also the back of Studious First-Year).
 - For the canonical Sheet, the Sheet stays the inventory authority. A database imported from its export is a snapshot. The KB release pipeline still builds from the `.xlsx`.
 - KB mechanics contracts come from the canonical Sheet's Mechanics tabs, so other people's collections get none yet.
+- `enrich --download` caches the Scryfall bulk file under its own name, so only a complete download may carry that name: it is written to a `.part` file and renamed, and an interrupted download leaves nothing behind. A bulk URI with no usable file name is refused.
 
 ### Notes
 - Setup guide: `docs/BRING_YOUR_OWN_COLLECTION.md`. Tests: `tests/test_collection.py`. Decision: D-0003 (proposed).

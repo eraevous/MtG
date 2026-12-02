@@ -27,11 +27,13 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
 import sqlite3
 import sys
 import time
 import unicodedata
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -543,13 +545,22 @@ def download_bulk(dest_dir):
     with urllib.request.urlopen(req, timeout=60) as resp:
         info = json.load(resp)
     uri = info.get('download_uri') or info['jsonl_download_uri']   # Scryfall now serves gzipped JSON Lines
-    dest = Path(dest_dir) / Path(uri).name
+    name = urllib.parse.unquote(urllib.parse.urlsplit(uri).path).rsplit('/', 1)[-1]
+    if name in ('', '.', '..') or '\\' in name:
+        raise ValueError(f'Scryfall bulk metadata names no usable file: {uri!r}')
+    dest = Path(dest_dir) / name
+    # The file name is the cache key, so only a complete download may carry it: write to a .part file and rename.
     if not dest.exists():
         Path(dest_dir).mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + '.part')
         req = urllib.request.Request(uri, headers={'User-Agent': USER_AGENT})
-        with urllib.request.urlopen(req, timeout=600) as resp, open(dest, 'wb') as f:
-            while chunk := resp.read(1 << 20):
-                f.write(chunk)
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp, open(part, 'wb') as f:
+                while chunk := resp.read(1 << 20):
+                    f.write(chunk)
+            os.replace(part, dest)
+        finally:
+            part.unlink(missing_ok=True)
     return dest
 
 
