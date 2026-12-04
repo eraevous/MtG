@@ -15,6 +15,8 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 import kb_bootstrap as kbb  # noqa: E402
 
+REAL_INSTALL, REAL_STATUS = kbb.install, kbb.status   # run_install points main at the throwaway root
+
 DBS = {'mtg_cards_v0.2.sqlite': b'v02 database bytes', 'mtg_cards.sqlite': b'v01 database bytes'}
 
 
@@ -67,6 +69,15 @@ class Bootstrap(unittest.TestCase):
         self.assertFalse((self.root / 'kb' / 'mtg_cards.sqlite').exists())
         self.assertEqual(kbb.status(self.root)['grounding'], 'doctrine_only')
 
+    def test_a_validation_failure_leaves_existing_databases_byte_for_byte(self):
+        old = {'mtg_cards_v0.2.sqlite': b'previous v02 bytes', 'mtg_cards.sqlite': b'previous v01 bytes'}
+        for n, b in old.items():
+            (self.root / 'kb' / n).write_bytes(b)
+        with self.assertRaises(ValueError):
+            kbb.install(self.make_zip(**{'mtg_cards.sqlite': b'tampered'}), self.root)
+        for n, b in old.items():
+            self.assertEqual((self.root / 'kb' / n).read_bytes(), b, n)
+
     def test_a_zip_missing_the_second_database_installs_nothing(self):
         z = self.root / 'partial.zip'
         with zipfile.ZipFile(z, 'w') as f:
@@ -75,23 +86,67 @@ class Bootstrap(unittest.TestCase):
             kbb.install(z, self.root)
         self.assertFalse((self.root / 'kb' / 'mtg_cards_v0.2.sqlite').exists())
 
-    def test_url_install_names_the_file_without_its_query_and_removes_it(self):
-        # A query string must not rename the pinned zip out of its sha256 check, and the download is not left behind.
-        src = self.make_zip('rel.zip')   # the pinned name, but not the pinned hash
+    def run_install(self, argv, src=None, fail=False, pin_hash=None):
+        """kbb.main on this throwaway root with download faked: copies src, or writes a partial file and raises."""
         seen = []
 
         def fake_download(url, dest):
-            seen.append(dest)
+            seen.append((url, dest))
+            if fail:
+                dest.write_bytes(b'partial')
+                raise OSError('connection reset')
             shutil.copy(src, dest)
             return dest
-        pin = kbb.load_pin(self.root)   # its zip_sha256 is 'unused', so the pinned-name check refuses before extracting
+        pin = kbb.load_pin(self.root)
+        if pin_hash:
+            pin['zip_sha256'] = pin_hash
         with unittest.mock.patch.object(kbb, 'download', fake_download), \
                 unittest.mock.patch.object(kbb, 'load_pin', lambda *_: pin), \
+                unittest.mock.patch.object(kbb, 'install', lambda zp, pin: REAL_INSTALL(zp, self.root, pin)), \
+                unittest.mock.patch.object(kbb, 'status', lambda *_: REAL_STATUS(self.root)), \
                 unittest.mock.patch('sys.stderr'), unittest.mock.patch('sys.stdout'):
-            rc = kbb.main(['install', '--url', 'https://example.invalid/dl/rel.zip?raw=1'])
+            rc = kbb.main(argv)
+        return rc, seen
+
+    def test_url_query_does_not_rename_the_pinned_zip_out_of_its_check(self):
+        # pin zip_sha256 is 'unused', so a zip named rel.zip must be refused by the pinned-name check
+        rc, seen = self.run_install(['install', '--url', 'https://example.invalid/dl/rel.zip?raw=1#frag'],
+                                    self.make_zip('rel.zip'))
         self.assertEqual(rc, 2)
-        self.assertEqual(seen[0].name, 'rel.zip')
-        self.assertFalse(seen[0].exists())
+        self.assertEqual(seen[0][1].name, 'rel.zip')
+        self.assertFalse(seen[0][1].exists())
+        self.assertFalse((self.root / 'kb' / 'mtg_cards_v0.2.sqlite').exists())
+
+    def test_url_with_no_path_name_falls_back_to_a_fixed_name(self):
+        rc, seen = self.run_install(['install', '--url', 'https://example.invalid/?file=rel.zip'], self.make_zip())
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen[0][1].name, 'kb_release.zip')
+
+    def test_url_download_is_removed_after_a_successful_install(self):
+        rc, seen = self.run_install(['install', '--url', 'https://example.invalid/dl/other.zip'], self.make_zip())
+        self.assertEqual(rc, 0)
+        self.assertEqual(kbb.status(self.root)['grounding'], 'kb_grounded')
+        self.assertFalse(seen[0][1].exists())
+        self.assertFalse(seen[0][1].parent.exists())
+
+    def test_a_failed_url_download_leaves_no_partial_file(self):
+        rc, seen = self.run_install(['install', '--url', 'https://example.invalid/dl/other.zip'], fail=True)
+        self.assertEqual(rc, 2)
+        self.assertFalse(seen[0][1].exists())
+        self.assertFalse(seen[0][1].parent.exists())
+
+    def test_the_automatic_release_download_is_removed_after_install(self):
+        src = self.make_zip('rel.zip')
+        rc, seen = self.run_install(['install'], src, pin_hash=kbb.sha256(src))
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen[0][0], 'http://invalid/')
+        self.assertEqual(seen[0][1].name, 'rel.zip')
+        self.assertFalse(seen[0][1].parent.exists())
+
+    def test_a_failed_automatic_download_leaves_no_partial_file(self):
+        rc, seen = self.run_install(['install'], fail=True)
+        self.assertEqual(rc, 2)
+        self.assertFalse(seen[0][1].parent.exists())
 
     def test_pinned_zip_name_with_wrong_hash_is_refused(self):
         with self.assertRaises(ValueError):

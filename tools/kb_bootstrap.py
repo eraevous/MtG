@@ -139,7 +139,7 @@ def install(zip_path: Path, root: Path = ROOT, pin: dict | None = None) -> list[
             raise ValueError(f'{zip_path} sha256 {got[:12]}… is not the pinned {pin["zip_sha256"][:12]}…')
     with zipfile.ZipFile(zip_path) as z, tempfile.TemporaryDirectory(dir=root / KB) as tmp:
         members = {Path(n).name: n for n in z.namelist() if Path(n).name in pin['databases']}
-        verified = []   # every database is extracted and checked before any is moved into kb/: all or nothing
+        verified = []   # every database is extracted and checked before any is moved into kb/, so a check failure changes nothing
         for name in pin['databases']:
             target = root / KB / name
             if target.exists() and sha256(target) == pin['expected'].get(name):
