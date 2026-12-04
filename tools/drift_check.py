@@ -100,6 +100,19 @@ def split_list(v: str) -> list[str]:
     return [x.strip() for x in re.split(r"[,\s]+", v) if x.strip()]
 
 
+def imported(tree: ast.AST):
+    """(level, top-level name) for every import in `tree`, at any depth. `from . import a, b` gives a and b;
+    level 0 is an absolute import. The one import walk both checks below read."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            yield from ((0, a.name.split(".")[0]) for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                yield node.level, node.module.split(".")[0]
+            else:
+                yield from ((node.level, a.name) for a in node.names)
+
+
 def local_imports(src: Path) -> set[str]:
     """Top-level names of imports that resolve to sibling modules or packages of `src`."""
     try:
@@ -107,18 +120,7 @@ def local_imports(src: Path) -> set[str]:
     except (SyntaxError, UnicodeDecodeError):
         return set()
     here = src.parent
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.update(a.name.split(".")[0] for a in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level and node.module:
-                names.add(node.module.split(".")[0])
-            elif node.level:
-                names.update(a.name for a in node.names)
-            elif node.module:
-                names.add(node.module.split(".")[0])
-    return {n for n in names if (here / f"{n}.py").exists() or (here / n / "__init__.py").exists()}
+    return {n for _, n in imported(tree) if (here / f"{n}.py").exists() or (here / n / "__init__.py").exists()}
 
 
 def check_purpose(root: Path, rules: dict, rep: Report):
@@ -155,12 +157,7 @@ def imports_module(text: str, module: str) -> bool:
         tree = ast.parse(text)
     except SyntaxError:
         return bool(re.search(rf"\bimport\b[^\n]*\b{module}\b", text))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import) and any(a.name.split(".")[0] == module for a in node.names):
-            return True
-        if isinstance(node, ast.ImportFrom) and not node.level and (node.module or "").split(".")[0] == module:
-            return True
-    return False
+    return (0, module) in imported(tree)  # stops at the first match
 
 
 def check_semantic(root: Path, rules: dict, rep: Report):
