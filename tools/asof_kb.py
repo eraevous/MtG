@@ -88,14 +88,8 @@ def _sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
-def build(as_of, inventory, decks=(), policy=None, out=None, base=DEFAULT_BASE):
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    db = out / Path(base).name
-    shutil.copyfile(base, db)
-    c = sqlite3.connect(db)
-    resolve = _resolver(c)
-
+def _read_fixture(resolve, inventory, decks):
+    """Resolve the fixture against the KB: copies owned per card, the deck rows, and the names the KB lacks."""
     owned, missing, inv_alloc = defaultdict(int), defaultdict(int), []
     for r in _rows(inventory):
         k = resolve(r['name'])
@@ -118,8 +112,13 @@ def build(as_of, inventory, decks=(), policy=None, out=None, base=DEFAULT_BASE):
     for a in alloc:   # a basic land in a deck list is owned even when the inventory does not count basics
         if a['name'] in BASICS and owned[a['name']] < a['qty']:
             owned[a['name']] = max(owned[a['name']], a['qty'])
+    return owned, alloc, missing, deck_missing
 
-    keep = set(owned)
+
+def _prune(c, keep):
+    """Remove every card not in `keep` from the card-keyed tables, then the rows of contracts that went with them.
+
+    Returns (tables, triggers dropped, rows pruned per table)."""
     # the copy is a derived fixture, so the release's append-only guards (triggers) do not apply to it; the release is untouched
     triggers = [n for (n,) in c.execute("select name from sqlite_master where type='trigger'")]
     for t in triggers:
@@ -140,7 +139,13 @@ def build(as_of, inventory, decks=(), policy=None, out=None, base=DEFAULT_BASE):
             if 'contract_id' in cols[t] and 'card_name' not in cols[t]:
                 pruned[t] = c.execute(f'delete from "{t}" where contract_id not in '
                                       '(select contract_id from operation_contracts)').rowcount
+    return tables, triggers, pruned
 
+
+def _write_custody(c, keep, owned, alloc):
+    """Replace deck_allocations with the fixture's deck rows and recompute owned/assigned/free.
+
+    Returns the cards whose assigned copies exceed the owned ones."""
     c.execute('delete from deck_allocations')
     assigned = defaultdict(int)
     for i, a in enumerate(alloc, 1):
@@ -160,8 +165,12 @@ def build(as_of, inventory, decks=(), policy=None, out=None, base=DEFAULT_BASE):
             over[k] = {'owned': o, 'assigned': s}
         c.execute('update cards set owned_min=?, assigned=?, free=?, roles_stored=NULL, availability_stored=NULL where card_name=?',
                   (o, s, o - s, k))
-    dropped_tags = c.execute("delete from capability_claims where source='Collection.Roles'").rowcount
-    # tables without a card_name column escape the prune above but still carry the later collection: the raw rows of every
+    return over
+
+
+def _clear_later_state(c, tables, as_of):
+    """Clear what still carries the later collection outside the card-keyed tables. Returns rows cleared per table."""
+    # tables without a card_name column escape the prune but still carry the later collection: the raw rows of every
     # sheet of the release's source workbook (Collection, Deck Allocations, Plans, Photo Intake ...) and the doctrine copies
     # stored in the DB (dated later than most as-of dates). meta also points at the live canonical sheet. Clear them all.
     later_state = {}
@@ -172,6 +181,21 @@ def build(as_of, inventory, decks=(), policy=None, out=None, base=DEFAULT_BASE):
         later_state['meta_redacted'] = c.execute(
             f"update meta set value='redacted:asof-{as_of}' where key in ({','.join('?' * len(LIVE_META_KEYS))})",
             LIVE_META_KEYS).rowcount
+    return later_state
+
+
+def build(as_of, inventory, decks=(), policy=None, out=None, base=DEFAULT_BASE):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    db = out / Path(base).name
+    shutil.copyfile(base, db)
+    c = sqlite3.connect(db)
+    owned, alloc, missing, deck_missing = _read_fixture(_resolver(c), inventory, decks)
+    keep = set(owned)
+    tables, triggers, pruned = _prune(c, keep)
+    over = _write_custody(c, keep, owned, alloc)
+    dropped_tags = c.execute("delete from capability_claims where source='Collection.Roles'").rowcount
+    later_state = _clear_later_state(c, tables, as_of)
     c.execute("insert into card_fts(card_fts) values('rebuild')")
     c.commit()
     c.execute('vacuum')
