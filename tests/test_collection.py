@@ -1,9 +1,12 @@
 """Bring-your-own collection database: import, enrich, read-back and downstream use. No network, no personal data."""
+import gzip
+import io
 import json
 import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -250,6 +253,102 @@ class CollectionTests(unittest.TestCase):
         r = mc.import_xlsx(self.con, p)
         self.assertEqual((r['rows'], r['copies']), (2, 4))
         self.assertNotIn('My cards', _adapter.HEADER_ROWS)   # the reader's tab table is restored
+
+
+class BulkDownloadTests(unittest.TestCase):
+    """download_bulk caches by file name, so an interrupted download must never leave a file under that name."""
+    URI = 'https://data.scryfall.io/oracle-cards/oracle-cards-20261202.json.gz'
+
+    def fake_urlopen(self, payload, fail_after=None):
+        info = json.dumps({'download_uri': self.URI}).encode()
+
+        class Resp(io.BytesIO):
+            def __init__(self, data, fail):
+                super().__init__(data)
+                self.fail = fail
+
+            def read(self, n=-1):
+                if self.fail is not None and self.tell() >= self.fail:
+                    raise ConnectionResetError('connection reset mid-download')
+                return super().read(min(n, self.fail - self.tell()) if self.fail is not None else n)
+
+            def __exit__(self, *exc):
+                self.close()
+
+        def urlopen(req, timeout=None):
+            url = req.full_url
+            return Resp(info, None) if url == mc.SCRYFALL_BULK else Resp(payload, fail_after)
+        return urlopen
+
+    def test_interrupted_download_leaves_no_cached_file(self):
+        payload = gzip.compress(SCRYFALL.read_bytes())
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(mc.urllib.request, 'urlopen'):
+            mc.urllib.request.urlopen.side_effect = self.fake_urlopen(payload, fail_after=len(payload) // 2)
+            with self.assertRaises(OSError):
+                mc.download_bulk(d)
+            self.assertEqual(list(Path(d).iterdir()), [], 'a partial download was left behind')
+            # The next run downloads again rather than trusting a truncated cache.
+            mc.urllib.request.urlopen.side_effect = self.fake_urlopen(payload)
+            dest = mc.download_bulk(d)
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), [dest.name])
+
+    def test_overlapping_download_cannot_corrupt_the_published_file(self):
+        # Codex, MtG#70: two runs sharing one .part name let a failing run write into the other's published file.
+        payload = gzip.compress(SCRYFALL.read_bytes())
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(mc.urllib.request, 'urlopen'):
+            good = self.fake_urlopen(payload)
+            bad = self.fake_urlopen(b'X' * len(payload), fail_after=len(payload) // 2)   # what the failing run got
+            state = {'calls': 0}
+
+            def urlopen(req, timeout=None):
+                state['calls'] += 1
+                if state['calls'] == 2:          # the failing run's body request: the other run completes meanwhile
+                    resp = bad(req, timeout)
+                    real_read = resp.read
+
+                    def read(n=-1):
+                        data = real_read(n)
+                        if not state.get('other_done'):
+                            state['other_done'] = True
+                            mc.urllib.request.urlopen.side_effect = good
+                            mc.download_bulk(d)
+                        return data
+                    resp.read = read
+                    return resp
+                return bad(req, timeout)
+            mc.urllib.request.urlopen.side_effect = urlopen
+            with self.assertRaises(OSError):
+                mc.download_bulk(d)
+            files = sorted(Path(d).iterdir())
+            self.assertEqual([p.name for p in files], ['oracle-cards-20261202.json.gz'])
+            self.assertEqual(files[0].read_bytes(), payload)
+
+    def test_unusable_file_name_in_bulk_metadata_is_refused(self):
+        bad = ('https://data.scryfall.io/x/..', 'https://data.scryfall.io/x/%2e%2e', 'https://data.scryfall.io/x/.',
+               'https://data.scryfall.io/', 'https://data.scryfall.io/x/a%5Cb.json.gz', 'https://data.scryfall.io/x/?f=a.gz')
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(mc.urllib.request, 'urlopen'):
+            dest = Path(d) / 'bulk'
+            for uri in bad:
+                with self.subTest(uri=uri):
+                    self.URI = uri
+                    mc.urllib.request.urlopen.side_effect = self.fake_urlopen(b'data')
+                    with self.assertRaises(ValueError):
+                        mc.download_bulk(dest)
+                    self.assertFalse(dest.exists(), 'a refused name still touched the file system')
+
+    def test_file_name_comes_from_the_url_path(self):
+        cases = {'https://data.scryfall.io/o/oracle-cards.json.gz?x=1#frag': 'oracle-cards.json.gz',
+                 'https://data.scryfall.io/o/oracle%20cards.json.gz': 'oracle cards.json.gz',
+                 'https://data.scryfall.io/o/..%2Foracle.json.gz': 'oracle.json.gz'}
+        for uri, name in cases.items():
+            with self.subTest(uri=uri), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(mc.urllib.request, 'urlopen'):
+                self.URI = uri
+                mc.urllib.request.urlopen.side_effect = self.fake_urlopen(b'data')
+                dest = mc.download_bulk(d)
+                self.assertEqual(dest, Path(d) / name)
+                self.assertEqual(sorted(p.name for p in Path(d).iterdir()), [name])
 
 
 if __name__ == '__main__':
