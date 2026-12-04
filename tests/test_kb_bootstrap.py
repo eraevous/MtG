@@ -78,6 +78,19 @@ class Bootstrap(unittest.TestCase):
         for n, b in old.items():
             self.assertEqual((self.root / 'kb' / n).read_bytes(), b, n)
 
+    def test_a_missing_second_database_leaves_existing_databases_byte_for_byte(self):
+        # Codex, MtG#72 (KB72-R1): the missing-member path, with both destinations already present.
+        old = {'mtg_cards_v0.2.sqlite': b'previous v02 bytes', 'mtg_cards.sqlite': b'previous v01 bytes'}
+        for n, b in old.items():
+            (self.root / 'kb' / n).write_bytes(b)
+        z = self.root / 'partial.zip'
+        with zipfile.ZipFile(z, 'w') as f:
+            f.writestr('mtg_cards_v0.2.sqlite', DBS['mtg_cards_v0.2.sqlite'])
+        with self.assertRaises(ValueError):
+            kbb.install(z, self.root)
+        for n, b in old.items():
+            self.assertEqual((self.root / 'kb' / n).read_bytes(), b, n)
+
     def test_a_zip_missing_the_second_database_installs_nothing(self):
         z = self.root / 'partial.zip'
         with zipfile.ZipFile(z, 'w') as f:
@@ -142,6 +155,13 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(seen[0][0], 'http://invalid/')
         self.assertEqual(seen[0][1].name, 'rel.zip')
         self.assertFalse(seen[0][1].parent.exists())
+
+    def test_a_rejected_automatic_download_is_removed(self):
+        # Codex, MtG#72 (KB72-R3): completed automatic download, then refused by the pinned-zip hash check.
+        rc, seen = self.run_install(['install'], self.make_zip('rel.zip'), pin_hash='0' * 64)
+        self.assertEqual(rc, 2)
+        self.assertFalse(seen[0][1].parent.exists())
+        self.assertFalse((self.root / 'kb' / 'mtg_cards_v0.2.sqlite').exists())
 
     def test_a_failed_automatic_download_leaves_no_partial_file(self):
         rc, seen = self.run_install(['install'], fail=True)
