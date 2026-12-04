@@ -30,6 +30,7 @@ import os
 import shutil
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -138,6 +139,7 @@ def install(zip_path: Path, root: Path = ROOT, pin: dict | None = None) -> list[
             raise ValueError(f'{zip_path} sha256 {got[:12]}… is not the pinned {pin["zip_sha256"][:12]}…')
     with zipfile.ZipFile(zip_path) as z, tempfile.TemporaryDirectory(dir=root / KB) as tmp:
         members = {Path(n).name: n for n in z.namelist() if Path(n).name in pin['databases']}
+        verified = []   # every database is extracted and checked before any is moved into kb/, so a check failure changes nothing
         for name in pin['databases']:
             target = root / KB / name
             if target.exists() and sha256(target) == pin['expected'].get(name):
@@ -150,7 +152,9 @@ def install(zip_path: Path, root: Path = ROOT, pin: dict | None = None) -> list[
             want = pin['expected'].get(name)
             if want and got != want:
                 raise ValueError(f'{name} in {zip_path} has sha256 {got[:12]}…, kb/MANIFEST.sha256 says {want[:12]}…')
-            os.replace(out, target)
+            verified.append((name, out, got, want))
+        for name, out, got, want in verified:
+            os.replace(out, root / KB / name)
             done.append(f'kb/{name}: installed ({got[:12]}…)' + ('' if want else ' (no manifest hash to check)'))
     return done
 
@@ -166,16 +170,21 @@ def main(argv=None) -> int:
         print(json.dumps(st, indent=2) if a.json else render(st))
         return EXIT[st['grounding']]
     pin = load_pin()
+    with tempfile.TemporaryDirectory() as dl:   # a downloaded zip is removed afterwards, whatever happens
+        return _install_cmd(a, pin, Path(dl))
+
+
+def _install_cmd(a, pin: dict, dl: Path) -> int:
     try:
         if a.zip:
             zp = Path(a.zip)
         elif a.url:
-            zp = download(a.url, Path(tempfile.mkdtemp()) / Path(a.url).name)
+            zp = download(a.url, dl / (Path(urllib.parse.urlsplit(a.url).path).name or 'kb_release.zip'))
         else:
             zp = find_zip(pin)
             if zp is None:
                 try:
-                    zp = download(pin['url'], Path(tempfile.mkdtemp()) / pin['zip_name'])
+                    zp = download(pin['url'], dl / pin['zip_name'])
                 except OSError as e:
                     print(f'error: {pin["zip_name"]} is not in {", ".join(pin["search_dirs"])} and the download failed '
                           f'({e}). Ask Zach for the release zip, or pass --zip / --url. See data/README.md.', file=sys.stderr)
