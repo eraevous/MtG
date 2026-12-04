@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -56,6 +57,41 @@ class Bootstrap(unittest.TestCase):
         with self.assertRaises(ValueError):
             kbb.install(self.make_zip(**{'mtg_cards_v0.2.sqlite': b'tampered'}), self.root)
         self.assertFalse((self.root / 'kb' / 'mtg_cards_v0.2.sqlite').exists())
+
+    def test_a_bad_second_database_installs_nothing(self):
+        # The first database verifies, the second does not: install must leave kb/ as it was, not half-installed
+        # with status reporting kb_grounded off the first database alone.
+        with self.assertRaises(ValueError):
+            kbb.install(self.make_zip(**{'mtg_cards.sqlite': b'tampered'}), self.root)
+        self.assertFalse((self.root / 'kb' / 'mtg_cards_v0.2.sqlite').exists())
+        self.assertFalse((self.root / 'kb' / 'mtg_cards.sqlite').exists())
+        self.assertEqual(kbb.status(self.root)['grounding'], 'doctrine_only')
+
+    def test_a_zip_missing_the_second_database_installs_nothing(self):
+        z = self.root / 'partial.zip'
+        with zipfile.ZipFile(z, 'w') as f:
+            f.writestr('mtg_cards_v0.2.sqlite', DBS['mtg_cards_v0.2.sqlite'])
+        with self.assertRaises(ValueError):
+            kbb.install(z, self.root)
+        self.assertFalse((self.root / 'kb' / 'mtg_cards_v0.2.sqlite').exists())
+
+    def test_url_install_names_the_file_without_its_query_and_removes_it(self):
+        # A query string must not rename the pinned zip out of its sha256 check, and the download is not left behind.
+        src = self.make_zip('rel.zip')   # the pinned name, but not the pinned hash
+        seen = []
+
+        def fake_download(url, dest):
+            seen.append(dest)
+            shutil.copy(src, dest)
+            return dest
+        pin = kbb.load_pin(self.root)   # its zip_sha256 is 'unused', so the pinned-name check refuses before extracting
+        with unittest.mock.patch.object(kbb, 'download', fake_download), \
+                unittest.mock.patch.object(kbb, 'load_pin', lambda *_: pin), \
+                unittest.mock.patch('sys.stderr'), unittest.mock.patch('sys.stdout'):
+            rc = kbb.main(['install', '--url', 'https://example.invalid/dl/rel.zip?raw=1'])
+        self.assertEqual(rc, 2)
+        self.assertEqual(seen[0].name, 'rel.zip')
+        self.assertFalse(seen[0].exists())
 
     def test_pinned_zip_name_with_wrong_hash_is_refused(self):
         with self.assertRaises(ValueError):

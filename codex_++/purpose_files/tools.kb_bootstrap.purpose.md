@@ -22,5 +22,7 @@
 ### Risks, invariants and known gaps
 - Never edits a database (CHARTER: rebuild, never hand-edit). It only replaces a file with the released one, after the hash matches.
 - A zip with the pinned name must match the pinned sha256. Any other zip is accepted only if its databases match kb/MANIFEST.sha256.
+- Install is all or nothing: every database is extracted and checked before any replaces a file in kb/, so a bad or missing second database cannot leave kb/ half-installed while status reads the first one as kb_grounded.
+- A `--url` download is named from the URL path without its query string (so a query cannot rename the pinned zip out of its sha256 check) and is deleted afterwards.
 - The download URL is a public GitHub release asset (C-006), so install works from any clone and in CI (the `kb` job in .github/workflows/ci.yml). It also finds the zip in data/ or the Claude project files.
 - Every KB release must update tools/kb_release.json. tests/test_kb_bootstrap.py checks it names the release kb/SOURCE_MANIFEST.json describes.
