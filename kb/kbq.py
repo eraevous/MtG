@@ -86,10 +86,16 @@ def evidence(c, name):
     return out
 
 
+def _like_literal(text):
+    """`text` as literal LIKE pattern text (use with ESCAPE '\\'): a typed `%` or `_` can never widen a match."""
+    return text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
 def card(c, name):
     cd = c.execute('select * from cards where card_name=?', (name,)).fetchone()
     if not cd:
-        hits = [r[0] for r in c.execute('select card_name from cards where lower(card_name) like ? limit 8', (name.lower() + '%',))]
+        hits = [r[0] for r in c.execute("select card_name from cards where lower(card_name) like ? escape '\\' limit 8",
+                                        (_like_literal(name.lower()) + '%',))]
         raise SystemExit(f'not found; did you mean: {hits}')
     q = rows(c, 'select contract_id,operation_kind,queue_state,fails,warns,review_decision,exact_text from validation_queue where card_name=? order by contract_id', (name,))
     for r in q:
@@ -271,8 +277,8 @@ def keyword(c, kw, ci=None, free=False, deck=None, owned=True):
     rules_text_lines; excluded rows (non-game, tokens) never appear."""
     out = []
     for r in c.execute("select l.card_name,l.line,t.authority,t.identity_confirmed,t.evaluator_reads from rules_text_lines l join rules_text t using(card_name) "
-                       "where t.evaluator_reads<>'excluded' and (l.line like ? || ' %' or l.line like ? || ',%' or l.line = ?) order by l.card_name,l.line_no",
-                       (kw, kw, kw)):
+                       "where t.evaluator_reads<>'excluded' and (l.line like ? escape '\\' or l.line like ? escape '\\' or l.line = ?) "
+                       'order by l.card_name,l.line_no', (_like_literal(kw) + ' %', _like_literal(kw) + ',%', kw)):
         cd = _owner_filter(c, r['card_name'], ci, free, deck)
         if cd is None or (owned and (cd['owned_min'] or 0) <= 0): continue
         out.append({'card': r['card_name'], 'keyword_line': r['line'].split(' (')[0], 'owned': cd['owned_min'], 'free': cd['free'],
