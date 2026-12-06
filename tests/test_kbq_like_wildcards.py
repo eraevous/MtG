@@ -3,6 +3,10 @@
 `keyword()` matched rules-text lines with `line like <kw> || ' %'`, so `%` or `_` in the typed keyword were wildcards:
 `keyword('%')` returned every owned card's every line, and `keyword('W_rd')` matched lines that do not start with the
 typed text. `card()`'s did-you-mean list had the same widening. Fixture card names and lines are synthetic.
+
+`kb/kbq.py` is pinned by `kb/MANIFEST.sha256` (T7), so the fix waits for the next `release.py` run (C-028). Until
+then the wildcard cases are expected failures: when the fix lands they pass, and unittest reports them as
+"unexpected successes", which is the cue to drop the `_PINNED` markers.
 """
 import sqlite3
 import sys
@@ -11,6 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'kb'))
 import kbq  # noqa: E402
+
+# C-028: kbq.py is pinned until the next KB release; remove this marker when the escape fix lands there.
+_PINNED = unittest.expectedFailure
 
 
 def _db():
@@ -41,9 +48,11 @@ class KeywordIsLiteral(unittest.TestCase):
         self.assertEqual(_names(kbq.keyword(_db(), 'ward')), {'Alpha Imp'})  # LIKE stays case-insensitive
         self.assertEqual(_names(kbq.keyword(_db(), 'Flying')), {'Beta Toad'})  # a bare keyword line
 
+    @_PINNED
     def test_percent_is_not_a_wildcard(self):
         self.assertEqual(_names(kbq.keyword(_db(), '%')), set())
 
+    @_PINNED
     def test_underscore_is_not_a_wildcard(self):
         self.assertEqual(_names(kbq.keyword(_db(), 'W_rd')), set())
 
@@ -57,6 +66,7 @@ class DidYouMeanIsLiteral(unittest.TestCase):
     def test_plain_prefix_suggests(self):
         self.assertIn('Alpha Imp', self._suggestions('alpha'))
 
+    @_PINNED
     def test_wildcards_suggest_nothing(self):
         for typed in ('%', '_eta', 'delta%'):
             with self.subTest(typed=typed):
