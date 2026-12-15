@@ -88,7 +88,7 @@ The upstream architecture lists "implementation drift: (a) vs (d)". MtG adds **s
 | Change | Why | Where |
 |---|---|---|
 | `.aec/records.jsonl`: authorities by subject; the DIO, its addendum, A1–A7 and the Grammar Registry as `source` records with raw-byte SHA-256 anchors; P-00 to P-08 (and the proposed P-09) as provisional purpose/requirements, with the DIO-dependent ones `depends_on` the DIO; the accepted decisions that rest on the DIO, mirrored | Puts the DIO into AEC's records, so `aec check` verifies the files and `aec impact` can answer what a DIO revision touches | `.aec/` |
-| `.aec/scenarios/dio_v312_adopted.jsonl` | A worked change event: adopting the v3.1.2 candidate, authorized and unauthorized | `.aec/scenarios/` |
+| `.aec/scenarios/dio_v312_authorized.jsonl`, `.aec/scenarios/dio_v312_unauthorized.jsonl` | A worked change event: adopting the v3.1.2 candidate, authorized and unauthorized | `.aec/scenarios/` |
 | `drift_check` gains `governed` (pinned DIO sources) and `mirror` (decision status in `.aec` matches the log) checks, each with a violating fixture and a decoy | A DIO edit becomes a visible decision, not a silent diff; the mirror can't drift | `tools/drift_check.py`, `tests/test_drift_check.py` |
 | Proposed **P-09**: the DIO is a governed source, revised only by decision, and its parsimony rules bind this repo's governance too | Zach's ask that the DIO be part of AEC's purposes | `codex_++/project.purpose.md` |
 | `dio_revision` decision kind | So the next DIO change lands in the log | `decisions/README.md` |
