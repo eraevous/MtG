@@ -21,6 +21,9 @@
 
 ### Risks, invariants and known gaps
 - Not wired into CI yet. drift_check has its own import scan.
+- Standard library only since 2026-12-06 (argparse and csv replaced typer and pandas, which the carried-over file imported
+  although this card said `none`, against AGENTS.md's no-third-party rule). Same flags and CSV files; printing without
+  --output now prints the same CSV instead of a pandas table. `--recursive` is accepted and ignored, as before.
 
 ### Notes
 - Drafted by the AEC session from the 2026-10-25 handoff docs, as an import-time description. Build-project Claude should review it, and this note goes away once it has.

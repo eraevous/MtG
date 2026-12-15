@@ -1,62 +1,27 @@
-"""
-Module: tools/ast_dependency_cli.py
-@ai-path: tools.ast_dependency_cli
-@ai-source-file: tools/ast_dependency_cli.py
-@ai-module: ast_dependency_cli
-@ai-role: dependency_analyzer_cli
-@ai-entrypoint: analyze()
-@ai-intent: "Extract and optionally visualize function-level call graphs from a Python codebase using static AST parsing."
+"""Extract a function-level call graph from a Python tree by static AST parsing (carried over from AEC).
 
-🔍 Summary:
-This CLI tool uses static analysis to parse Python source code and extract function-level dependency graphs. It supports recursive scanning, directory exclusion, and optional export as either an edge list or adjacency matrix. Output can be directed to CSV, and a reusable `.graphconfig.json` file allows for consistent configuration. The tool integrates AST traversal with basic module naming resolution and supports future visualization extensions.
+  python3 tools/ast_dependency_extractor.py [--source-dir DIR] [--ignore-dirs a,b] [--output edges.csv] [--matrix]
+                                            [--config .graphconfig.json]
 
-📦 Inputs:
-- source_dir (str): Directory to scan for `.py` files.
-- recursive (bool): Whether to include subdirectories in the search.
- - ignore_dirs (str): Comma-separated relative paths to exclude under ``source_dir``.
-- output (Path): Optional CSV file path to write results.
-- matrix (bool): Whether to export as an adjacency matrix instead of edge list.
-- config (Path): Optional path to a `.graphconfig.json` file.
+Output is CSV: an edge list (header Source,Call) or, with --matrix, a 0/1 adjacency matrix whose first column holds
+the caller. It is written to --output, or printed. A `.graphconfig.json` may set `source_dir` and `ignore_dirs` (a
+comma-separated string); its values win over the flags. Directories are skipped by prefix of their path relative to
+the source directory. --recursive/--no-recursive is accepted for old callers; it never changed anything, and the scan
+is always recursive.
 
-📤 Outputs:
-- Printed or exported CSV table of dependency edges or adjacency matrix.
-
-🔗 Related Modules:
-- graph_tools.variable_graph → for rendering shared variable graphs
-- graph_tools.method_graph → for plotting function call graphs
-- json, os, ast, pandas, typer, pathlib
-
-🧠 For AI Agents:
-- @ai-dependencies: ast, os, typer, pandas, json, pathlib, networkx
-- @ai-calls: ast.parse, os.walk, Path.glob, Path.rglob, typer.echo, json.load, pd.DataFrame.to_csv
-- @ai-uses: Path, Dict, List, DataFrame, typer.Option, networkx.DiGraph
-- @ai-tags: cli, static-analysis, AST, call-graph, visualization, modularity
-
-⚙️ Meta:
-@ai-version: 0.2.0
-@ai-generated: true
-@ai-verified: false
-
-📝 Human Collaboration:
-@human-reviewed: false
-@human-edited: false
-@last-commit: Added --ignore-dirs and .graphconfig.json support (2024-05-01)
-@change-summary: Refactored CLI to support reusable config and selective file traversal.
-@notes: Ready for integration with graph plotting and docstring verification pipelines.
+Standard library only (AGENTS.md: no third-party dependencies in project code). Not wired into CI: drift_check has
+its own import scan.
 """
 
+import argparse
 import ast
+import csv
 import json
 import os
+import sys
 import tokenize
 from pathlib import Path
 from typing import Dict, List, Tuple
-
-import pandas as pd
-import typer
-
-app = typer.Typer()
-
 
 class ASTDependencyExtractor:
     def __init__(self):
@@ -72,13 +37,13 @@ class ASTDependencyExtractor:
             with tokenize.open(filepath) as f:
                 source = f.read()
         except (SyntaxError, UnicodeDecodeError, LookupError) as exc:
-            typer.echo(f"⚠️  Skipping {filepath} due to decode error: {exc}")
+            print(f"⚠️  Skipping {filepath} due to decode error: {exc}")
             return
         try:
             tree = ast.parse(source, filename=filepath)
             self._walk_tree(tree)
         except SyntaxError:
-            typer.echo(f"⚠️  Skipping {filepath} due to syntax error.")
+            print(f"⚠️  Skipping {filepath} due to syntax error.")
 
     def _walk_tree(self, tree: ast.AST):
         """Iteratively process AST nodes to avoid deep recursion."""
@@ -129,15 +94,6 @@ class ASTDependencyExtractor:
         return self.defined_functions
 
 
-def build_adjacency_matrix(edges: List[Tuple[str, str]]) -> pd.DataFrame:
-    nodes = sorted(set([src for src, _ in edges] + [dst for _, dst in edges]))
-    matrix = pd.DataFrame(0, index=nodes, columns=nodes)
-    for src, dst in edges:
-        if dst in matrix.columns:
-            matrix.loc[src, dst] = 1
-    return matrix
-
-
 def should_ignore_dir(rel_dir: Path, ignore_dirs: List[str]) -> bool:
     """Return True if ``rel_dir`` should be skipped based on ignore patterns."""
     return any(rel_dir.as_posix().startswith(entry) for entry in ignore_dirs)
@@ -163,23 +119,32 @@ def load_graph_config(path: Path) -> Dict:
     return {}
 
 
-@app.command("analyze")
+def adjacency_rows(edges: List[Tuple[str, str]]) -> List[List]:
+    """Header row, then one 0/1 row per node: every caller and callee, sorted, as both rows and columns."""
+    nodes = sorted({n for edge in edges for n in edge})
+    col = {n: i for i, n in enumerate(nodes)}
+    grid = {n: [0] * len(nodes) for n in nodes}
+    for src, dst in edges:
+        grid[src][col[dst]] = 1
+    return [[""] + nodes] + [[n] + grid[n] for n in nodes]
+
+
+def edge_rows(edges: List[Tuple[str, str]]) -> List[List]:
+    return [["Source", "Call"]] + [list(e) for e in edges]
+
+
+def write_csv(rows: List[List], stream) -> None:
+    csv.writer(stream, lineterminator=os.linesep).writerows(rows)
+
+
 def analyze(
-    source_dir: str = typer.Option(".", help="Directory to scan for Python files."),
-    recursive: bool = typer.Option(True, help="Recursively scan subdirectories."),
-    ignore_dirs: str = typer.Option(
-        "venv,.git,.pytest_cache,Scratch,tests,env,Combined_Scripts",
-        help="Comma-separated relative paths to ignore under source_dir.",
-    ),
-    output: Path = typer.Option(None, help="Optional CSV output file."),
-    matrix: bool = typer.Option(
-        False, help="Output as adjacency matrix instead of edge list."
-    ),
-    config: Path = typer.Option(
-        Path(".graphconfig.json"), help="Optional path to graph config JSON file."
-    ),
-):
-    """Extract function call dependencies from Python code."""
+    source_dir: str = ".",
+    ignore_dirs: str = "venv,.git,.pytest_cache,Scratch,tests,env,Combined_Scripts",
+    output: Path = None,
+    matrix: bool = False,
+    config: Path = Path(".graphconfig.json"),
+) -> List[List]:
+    """Extract function call dependencies from Python code; write them to `output` or print them."""
     config_data = load_graph_config(config)
     source_path = Path(config_data.get("source_dir", source_dir))
     ignore_dirs_list = config_data.get("ignore_dirs", ignore_dirs).split(",")
@@ -194,18 +159,33 @@ def analyze(
             extractor.process_file(str(file_path), module_name=mod_name)
 
     edges = extractor.get_function_edges()
-
-    if matrix:
-        df = build_adjacency_matrix(edges)
-    else:
-        df = pd.DataFrame(edges, columns=["Source", "Call"])
+    rows = adjacency_rows(edges) if matrix else edge_rows(edges)
 
     if output:
-        df.to_csv(output, index=(matrix is True))
-        typer.echo(f"✅ Output written to {output}")
+        with open(output, "w", newline="", encoding="utf-8") as f:
+            write_csv(rows, f)
+        print(f"✅ Output written to {output}")
     else:
-        typer.echo(df)
+        write_csv(rows, sys.stdout)
+    return rows
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--source-dir", default=".", help="Directory to scan for Python files.")
+    ap.add_argument("--recursive", action=argparse.BooleanOptionalAction, default=True,
+                    help="Accepted for old callers; the scan is always recursive.")
+    ap.add_argument("--ignore-dirs", default="venv,.git,.pytest_cache,Scratch,tests,env,Combined_Scripts",
+                    help="Comma-separated relative paths to ignore under source_dir.")
+    ap.add_argument("--output", type=Path, help="Optional CSV output file.")
+    ap.add_argument("--matrix", action=argparse.BooleanOptionalAction, default=False,
+                    help="Output as adjacency matrix instead of edge list.")
+    ap.add_argument("--config", type=Path, default=Path(".graphconfig.json"),
+                    help="Optional path to graph config JSON file.")
+    a = ap.parse_args(argv)
+    analyze(a.source_dir, a.ignore_dirs, a.output, a.matrix, a.config)
+    return 0
 
 
 if __name__ == "__main__":
-    app()
+    sys.exit(main())
