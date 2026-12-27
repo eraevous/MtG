@@ -127,6 +127,27 @@ class TestAppendOnly(Sandbox):
         (self.root / "ledger.jsonl").unlink()
         self.assertIn(("append-only", "ledger.jsonl"), self.checks(D.run(self.root, base="HEAD"), "error"))
 
+    def test_unknown_base_is_an_error_not_a_pass(self):
+        # A --base that names no commit (a typo, or origin/main missing in a fresh clone) used to read as "every
+        # ledger is new in this change", so a rewritten ledger passed clean.
+        (self.root / "ledger.jsonl").write_text('{"id": 1, "edited": true}\n')
+        self.assertIn(("append-only", "no-such-ref"), self.checks(D.run(self.root, base="no-such-ref"), "error"))
+
+    def test_base_outside_a_git_repo_is_an_error(self):
+        shutil.rmtree(self.root / ".git")
+        self.assertIn(("append-only", "HEAD"), self.checks(D.run(self.root, base="HEAD"), "error"))
+
+    def test_ledger_new_since_base_is_fine(self):
+        self.rules["append_only"].append("new.jsonl")
+        (self.root / "tools/drift_rules.json").write_text(json.dumps(self.rules))
+        (self.root / "new.jsonl").write_text('{"id": 1}\n')
+        self.assertEqual(D.run(self.root, base="HEAD").errors, [])
+
+    def test_cli_unknown_base_exits_nonzero(self):
+        r = subprocess.run([sys.executable, str(ROOT / "tools/drift_check.py"), "--root", str(self.root), "--base", "no-such-ref"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
 
 class TestGovernedAndMirror(Sandbox):
     """P-09 (proposed): a DIO source pinned in .aec/records.jsonl; decision records mirror the decision log."""

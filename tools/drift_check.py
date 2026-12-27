@@ -186,7 +186,18 @@ def git_show(root: Path, ref: str, rel: str) -> bytes | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def base_commit(root: Path, ref: str) -> bool:
+    r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root, capture_output=True)
+    return r.returncode == 0
+
+
 def check_append_only(root: Path, rules: dict, rep: Report, base: str):
+    # Fail closed: without a resolvable base every ledger would read as "new in this change" and pass unchecked.
+    if not base_commit(root, base):
+        rep.add("error", "append-only", base,
+                "--base names no commit here (typo, missing remote ref, or not a git checkout); append-only files "
+                "were not compared. Fetch the ref, or run without --base to skip this check knowingly")
+        return
     for rel in rules.get("append_only", []):
         old = git_show(root, base, rel)
         if old is None:
