@@ -3,12 +3,14 @@
   python3 -m unittest discover -s tests
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -126,6 +128,59 @@ class TestAppendOnly(Sandbox):
     def test_delete_is_an_error(self):
         (self.root / "ledger.jsonl").unlink()
         self.assertIn(("append-only", "ledger.jsonl"), self.checks(D.run(self.root, base="HEAD"), "error"))
+
+    def test_unknown_base_is_an_error_not_a_pass(self):
+        # A --base that names no commit (a typo, or origin/main missing in a fresh clone) used to read as "every
+        # ledger is new in this change", so a rewritten ledger passed clean.
+        (self.root / "ledger.jsonl").write_text('{"id": 1, "edited": true}\n')
+        self.assertIn(("append-only", "no-such-ref"), self.checks(D.run(self.root, base="no-such-ref"), "error"))
+
+    def test_unknown_base_reports_once_and_compares_nothing(self):
+        # MTG77-R2 (Kate): one finding naming the base, and no per-file comparison against a base that isn't there.
+        (self.root / "ledger.jsonl").write_text('{"id": 1, "edited": true}\n')
+        with mock.patch.object(D, "git_show", side_effect=AssertionError("compared a file")) as show:
+            rep = D.run(self.root, base="no-such-ref")
+        show.assert_not_called()
+        found = [i for i in rep.items if i["check"] == "append-only"]
+        self.assertEqual([(i["level"], i["path"]) for i in found], [("error", "no-such-ref")])
+        self.assertIn("not compared", found[0]["msg"])
+
+    def test_base_naming_a_non_commit_object_is_an_error(self):
+        # MTG77-R1 (Kate): an object that exists but is no commit (here the ledger's own blob) is not a base.
+        blob = subprocess.run(["git", "rev-parse", "HEAD:ledger.jsonl"], cwd=self.root, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        (self.root / "ledger.jsonl").write_text('{"id": 1, "edited": true}\n')
+        self.assertIn(("append-only", blob), self.checks(D.run(self.root, base=blob), "error"))
+
+    def test_base_outside_a_git_repo_is_an_error(self):
+        shutil.rmtree(self.root / ".git")
+        # Stop git's upward search at the sandbox, so an enclosing checkout can't stand in for the removed one.
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.root.parent)}):
+            self.assertIn(("append-only", "HEAD"), self.checks(D.run(self.root, base="HEAD"), "error"))
+
+    def test_ledger_new_since_base_is_fine(self):
+        self.rules["append_only"].append("new.jsonl")
+        (self.root / "tools/drift_rules.json").write_text(json.dumps(self.rules))
+        (self.root / "new.jsonl").write_text('{"id": 1}\n')
+        self.assertEqual(D.run(self.root, base="HEAD").errors, [])
+
+    def test_no_base_skips_the_append_only_comparison(self):
+        # Kate round 2: leaving out --base is the knowing skip, so a rewrite is not compared and not reported.
+        (self.root / "ledger.jsonl").write_text('{"id": 1, "edited": true}\n')
+        self.assertEqual([i for i in D.run(self.root).items if i["check"] == "append-only"], [])
+
+    def test_hook_mode_never_compares_against_a_base(self):
+        # Kate round 2 (R2 scoped to CLI mode): --hook re-checks the tree without a base, even when --base is given,
+        # so an unusable base can't reach hook exit 2. This pins that interaction.
+        r = subprocess.run([sys.executable, str(ROOT / "tools/drift_check.py"), "--root", str(self.root), "--hook",
+                            "--base", "no-such-ref"], input="{}", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("append-only", r.stderr)
+
+    def test_cli_unknown_base_exits_nonzero(self):
+        r = subprocess.run([sys.executable, str(ROOT / "tools/drift_check.py"), "--root", str(self.root), "--base", "no-such-ref"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
 
 class TestGovernedAndMirror(Sandbox):
