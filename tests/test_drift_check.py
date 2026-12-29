@@ -164,6 +164,19 @@ class TestAppendOnly(Sandbox):
         (self.root / "new.jsonl").write_text('{"id": 1}\n')
         self.assertEqual(D.run(self.root, base="HEAD").errors, [])
 
+    def test_no_base_skips_the_append_only_comparison(self):
+        # Kate round 2: leaving out --base is the knowing skip, so a rewrite is not compared and not reported.
+        (self.root / "ledger.jsonl").write_text('{"id": 1, "edited": true}\n')
+        self.assertEqual([i for i in D.run(self.root).items if i["check"] == "append-only"], [])
+
+    def test_hook_mode_never_compares_against_a_base(self):
+        # Kate round 2 (R2 scoped to CLI mode): --hook re-checks the tree without a base, even when --base is given,
+        # so an unusable base can't reach hook exit 2. This pins that interaction.
+        r = subprocess.run([sys.executable, str(ROOT / "tools/drift_check.py"), "--root", str(self.root), "--hook",
+                            "--base", "no-such-ref"], input="{}", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("append-only", r.stderr)
+
     def test_cli_unknown_base_exits_nonzero(self):
         r = subprocess.run([sys.executable, str(ROOT / "tools/drift_check.py"), "--root", str(self.root), "--base", "no-such-ref"],
                            capture_output=True, text=True)
